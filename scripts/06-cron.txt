@@ -1,0 +1,21 @@
+# ============================================================
+# 自动维护 - 写入 /etc/cron.d/pt-station
+# ============================================================
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+TZ=Asia/Shanghai
+
+# 每 30 分钟健康检查
+*/30 * * * *   root   /usr/bin/env python3 /opt/scripts/healthcheck.py >> /mnt/data/logs/healthcheck.log 2>&1
+
+# 每天凌晨 2 点备份
+0 2 * * *      root   /bin/bash /opt/scripts/backup.sh
+
+# 每天凌晨 3 点清理
+0 3 * * *      root   /usr/bin/env python3 /opt/scripts/auto-clean.py >> /mnt/data/logs/auto-clean.log 2>&1
+
+# 每周一凌晨 4 点更新镜像
+0 4 * * 1      root   cd /mnt/data && /usr/bin/docker compose pull && /usr/bin/docker compose up -d && /usr/bin/docker image prune -f
+
+# 每天凌晨 5 点重启 qB (清理内存)
+0 5 * * *      root   cd /mnt/data && /usr/bin/docker compose restart qbittorrent

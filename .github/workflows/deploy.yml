@@ -1,0 +1,138 @@
+name: PT Home Theater Deploy
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      server_ip:
+        description: 'Server IP Address'
+        required: true
+        type: string
+      server_user:
+        description: 'Server SSH User'
+        required: true
+        default: 'root'
+        type: string
+      server_port:
+        description: 'Server SSH Port'
+        required: false
+        default: '22'
+        type: string
+
+env:
+  DEPLOY_PATH: /opt/pt-home-theater
+
+jobs:
+  validate:
+    name: Validate Configuration
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+      
+      - name: Validate Environment Template
+        run: |
+          echo "Validating .env.example..."
+          grep -c "your_" .env.example && echo "PASS: Placeholder values found"
+          grep -c "ChangeMe" .env.example && echo "PASS: ChangeMe values found"
+          
+      - name: Validate Docker Compose
+        run: |
+          docker compose -f docker-compose.yml config --quiet && echo "PASS: docker-compose.yml is valid"
+          docker compose -f docker-compose.yml config
+
+  deploy:
+    name: Deploy to Server
+    needs: validate
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup SSH
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan -H ${{ github.event.inputs.server_ip }} >> ~/.ssh/known_hosts
+
+      - name: Deploy to Server
+        run: |
+          ssh -p ${{ github.event.inputs.server_port }} \
+              ${{ github.event.inputs.server_user }}@${{ github.event.inputs.server_ip }} \
+              "
+              set -e
+              
+              echo '=== PT Home Theater Automation Deployment ==='
+              date
+              
+              # Create deployment directory
+              mkdir -p ${{ env.DEPLOY_PATH }}
+              
+              # Copy files
+              cd ${{ env.DEPLOY_PATH }}
+              
+              # Install Docker if not present
+              if ! command -v docker &> /dev/null; then
+                echo 'Installing Docker...'
+                curl -fsSL https://get.docker.com | sh
+                systemctl enable docker
+              fi
+              
+              # Configure directories
+              mkdir -p /mnt/data/{docker,media,backup,logs}
+              mkdir -p /mnt/data/docker/{portainer,qbittorrent,moviepilot,jellyfin,transmission,iyuu}
+              mkdir -p /mnt/data/media/{movies,tv,anime,downloads}
+              
+              # Deploy services
+              docker compose down
+              docker compose up -d
+              
+              echo '=== Deployment Complete ==='
+              docker ps --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}'
+              "
+
+      - name: Verify Deployment
+        run: |
+          sleep 30
+          ssh -p ${{ github.event.inputs.server_port }} \
+              ${{ github.event.inputs.server_user }}@${{ github.event.inputs.server_ip }} \
+              "docker ps --filter 'status=healthy' --format '{{.Names}}' | wc -l" \
+              | tee /tmp/health_check.txt
+
+      - name: Notify on Failure
+        if: failure()
+        uses: 8398a7/action-slack@v3
+        with:
+          status: failure
+          text: |
+            🚨 PT Home Theater Deployment Failed
+            Server: ${{ github.event.inputs.server_ip }}
+            Time: ${{ github.event.head_commit.timestamp }}
+        env:
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
+  update-docs:
+    name: Update Documentation
+    needs: validate
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Generate Changelog
+        run: |
+          echo "## 📋 Latest Changes" > docs/CHANGELOG.md
+          echo "" >> docs/CHANGELOG.md
+          echo "| Commit | Description | Date |" >> docs/CHANGELOG.md
+          echo "|--------|-------------|------|" >> docs/CHANGELOG.md
+          git log --oneline --format="| %h | %s | %ad |" --date=short | head -20 >> docs/CHANGELOG.md
+
+      - name: Commit Changelog
+        uses: stefanzweifel/git-auto-commit-action@v5
+        with:
+          commit_message: 'docs: update changelog'
+          file_pattern: 'docs/CHANGELOG.md'

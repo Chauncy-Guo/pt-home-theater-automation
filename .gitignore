@@ -1,0 +1,43 @@
+# Environment Variables
+.env
+.env.local
+.env.production
+.env.staging
+.env.backup
+
+# Docker
+docker-data/
+docker-compose.override.yml
+
+# Backup
+backups/
+backup/
+*.tar.gz
+*.tar
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs
+logs/
+*.log
+
+# Temp
+temp/
+tmp/
+*.tmp
+
+# Sensitive
+*.pem
+*.key
+credentials.json
+secrets.yaml

@@ -1,0 +1,278 @@
+# ============================================================
+# PT 家庭影院自动化 - Docker Compose 编排 (Ubuntu 20.04 x86_64)
+# 配合 ../.env 使用
+# ============================================================
+name: pt-station
+
+services:
+  # ----------------------------------------------------------
+  # 1. Portainer - Docker 可视化管理
+  # ----------------------------------------------------------
+  portainer:
+    image: portainer/portainer-ce:latest
+    container_name: portainer
+    restart: unless-stopped
+    networks: [pt-network]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${BASE:-/mnt/data}/docker/portainer:/data
+    ports:
+      - "9000:9000"
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://localhost:9000"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ----------------------------------------------------------
+  # 2. Watchtower - 自动更新容器
+  # ----------------------------------------------------------
+  watchtower:
+    image: containrrr/watchtower:latest
+    container_name: watchtower
+    restart: unless-stopped
+    networks: [pt-network]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /etc/localtime:/etc/localtime:ro
+    environment:
+      - TZ=Asia/Shanghai
+      - WATCHTOWER_CLEANUP=true
+      - WATCHTOWER_POLL_INTERVAL=86400
+      - WATCHTOWER_LABEL_ENABLE=false
+    command: --schedule "0 0 4 * * *" --include-stopped
+
+  # ----------------------------------------------------------
+  # 3. qBittorrent - 主下载器
+  # ----------------------------------------------------------
+  qbittorrent:
+    image: linuxserver/qbittorrent:4.6.7
+    container_name: qbittorrent
+    restart: unless-stopped
+    networks: [pt-network]
+    depends_on: {portainer: {condition: service_healthy}}
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Asia/Shanghai
+      - WEBUI_PORT=8889
+      - TORRENTING_PORT=6881
+    ports:
+      - "8889:8889"          # Web
+      - "6881:6881"          # BT TCP
+      - "6881:6881/udp"      # BT UDP
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ${BASE:-/mnt/data}/docker/qbittorrent/config:/config
+      - ${BASE:-/mnt/data}/media/downloads:/downloads
+      - ${BASE:-/mnt/data}/bt-backup:/bt-backup
+    shm_size: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8889 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ----------------------------------------------------------
+  # 4. Transmission - 保种 (低下载限速)
+  # ----------------------------------------------------------
+  transmission:
+    image: linuxserver/transmission:4.0.5
+    container_name: transmission
+    restart: unless-stopped
+    networks: [pt-network]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Asia/Shanghai
+      - USER=admin
+      - PASS=ChangeMe_2026          # 必改
+      - TRANSMISSION_WEB_HOME=/web
+      - TRANSMISSION_DOWNLOAD_DIR=/downloads
+      - TRANSMISSION_INCOMPLETE_DIR=/downloads/.incomplete
+    ports:
+      - "9091:9091"          # Web
+      - "51413:51413"        # BT TCP
+      - "51413:51413/udp"    # BT UDP
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ${BASE:-/mnt/data}/docker/transmission/config:/config
+      - ${BASE:-/mnt/data}/docker/transmission/web:/web
+      - ${BASE:-/mnt/data}/media/downloads:/downloads
+      - ${BASE:-/mnt/data}/bt-backup:/bt-backup
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9091 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ----------------------------------------------------------
+  # 5. MoviePilot - 媒体管理核心
+  # ----------------------------------------------------------
+  moviepilot:
+    image: jxxghp/moviepilot:latest
+    container_name: moviepilot
+    restart: unless-stopped
+    networks: [pt-network]
+    depends_on:
+      qbittorrent: {condition: service_healthy}
+      jellyfin:    {condition: service_started}
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - UMASK=022
+      - TZ=Asia/Shanghai
+      - NGINX_PORT=3000
+      - PORT=3001
+      - SUPERUSER=admin
+      - SUPERUSER_PASSWORD=ChangeMe_2026     # 必改
+      - API_TOKEN=                            # 必填
+      - AUTH_SITE=iyuu                       # 改成你的主认证站
+      - IYUU_SIGN=                            # 必填
+      - DOWNLOADER=qbittorrent
+      - QB_HOST=qbittorrent:8889
+      - QB_USER=admin
+      - QB_PASSWORD=ChangeMe_2026             # 与 qB 密码一致
+      - MEDIASERVER=jellyfin
+      - JELLYFIN_HOST=jellyfin:8096
+      - JELLYFIN_API_KEY=                     # 必填
+      - TMDB_API_DOMAIN=api.themoviedb.org
+      - TMDB_API_KEY=                          # 必填
+      - TRANSFER_TYPE=link
+      - DOWNLOAD_SUBTITLE=true
+      - SUBSCRIBE_MODE=rss
+      - SUBSCRIBE_RSS_INTERVAL=30
+      - SUBSCRIBE_SEARCH=true
+      - PROXY_HOST=                            # 形如 http://v2ray:10809
+      - MESSAGER=telegram
+      - TELEGRAM_TOKEN=
+      - TELEGRAM_CHAT_ID=
+      - COOKIECLOUD_HOST=
+      - COOKIECLOUD_KEY=
+      - COOKIECLOUD_PASSWORD=
+      - COOKIECLOUD_INTERVAL=30
+      - AUTO_SIGNIN=true
+    ports:
+      - "3000:3000"
+      - "3001:3001"
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ${BASE:-/mnt/data}/docker/moviepilot/config:/config
+      - ${BASE:-/mnt/data}/docker/moviepilot/cache:/cache
+      - ${BASE:-/mnt/data}/bt-backup:/qb            # 与 qB BT_backup 同步
+      - ${BASE:-/mnt/data}/media:/media
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:3000 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  # ----------------------------------------------------------
+  # 6. Jellyfin - 媒体服务器
+  # ----------------------------------------------------------
+  jellyfin:
+    image: jellyfin/jellyfin:latest
+    container_name: jellyfin
+    restart: unless-stopped
+    networks: [pt-network]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Asia/Shanghai
+      - JELLYFIN_PublishedServerUrl=http://${SERVER_DOMAIN:-127.0.0.1}:8096
+    ports:
+      - "8096:8096"        # HTTP
+      - "8920:8920"        # HTTPS
+      - "1234:1234/udp"    # 客户端发现
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ${BASE:-/mnt/data}/docker/jellyfin/config:/config
+      - ${BASE:-/mnt/data}/docker/jellyfin/cache:/cache
+      - ${BASE:-/mnt/data}/media:/media:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8096/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ----------------------------------------------------------
+  # 7. IYUU - 跨站辅种
+  # ----------------------------------------------------------
+  iyuu:
+    image: iyuucn/iyuuplus-dev:latest
+    container_name: iyuu
+    restart: unless-stopped
+    networks: [pt-network]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Asia/Shanghai
+    ports:
+      - "8787:8787"
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ${BASE:-/mnt/data}/docker/iyuu/data:/data
+      - ${BASE:-/mnt/data}/bt-backup:/qb
+
+  # ----------------------------------------------------------
+  # 8. v2ray - 代理 (可选, 需要 conf/config.json)
+  # ----------------------------------------------------------
+  v2ray:
+    image: v2fly/v2fly-core:latest
+    container_name: v2ray
+    restart: unless-stopped
+    networks: [pt-network]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      - TZ=Asia/Shanghai
+      - V2RAY_VMESS_AEAD_FORCE=false
+    ports:
+      - "10808:10808"      # SOCKS5
+      - "10809:10809"      # HTTP
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ${BASE:-/mnt/data}/docker/v2ray:/etc/v2ray
+    command: ["v2ray", "run", "-c", "/etc/v2ray/config.json"]
+    profiles: [proxy]  # 默认不启用，要用时: docker compose --profile proxy up -d v2ray
+
+  # ----------------------------------------------------------
+  # 9. WireGuard - VPN 远程访问 (可选, 默认不启用)
+  # ----------------------------------------------------------
+  wg-easy:
+    image: ghcr.io/wg-easy/wg-easy:latest
+    container_name: wg-easy
+    restart: unless-stopped
+    networks: [pt-network]
+    cap_add: [NET_ADMIN, NET_RAW, SYS_MODULE]
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv4.conf.all.src_valid_mark=1
+    environment:
+      - LANG=zh
+      - WG_HOST=${SERVER_DOMAIN:-YOUR_PUBLIC_IP}
+      - PASSWORD=ChangeMe_2026
+      - WG_DEFAULT_DNS=1.1.1.1,8.8.8.8
+      - WG_ALLOWED_IPS=10.8.0.0/24,192.168.0.0/16
+    ports:
+      - "51820:51820/udp"
+      - "51821:51821/tcp"
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - ${BASE:-/mnt/data}/docker/wg-easy:/etc/wireguard
+    profiles: [vpn]
+
+networks:
+  pt-network:
+    name: pt-network
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.18.0.0/24
